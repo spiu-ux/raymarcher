@@ -23,6 +23,9 @@ int main(void)
     if (window_open(&win, "raymarcher", 1280, 720, FB_W, FB_H) != 0)
         return 1;
 
+    int cpus    = render_cpu_count();
+    int threads = cpus;   /* по умолчанию — все ядра */
+
     Uint64 last = SDL_GetPerformanceCounter();
     float  fps_time = 0.0f;
     int    fps_frames = 0;
@@ -43,6 +46,8 @@ int main(void)
             case SDL_KEYDOWN:
                 if (e.key.keysym.sym == SDLK_ESCAPE) running = 0;
                 if (e.key.keysym.sym == SDLK_F12)    fb_save_ppm(&fb, "frame.ppm");
+                /* T — переключить: один поток / все ядра */
+                if (e.key.keysym.sym == SDLK_t)      threads = threads == 1 ? cpus : 1;
                 break;
             case SDL_MOUSEMOTION:
                 /* Вращение камеры — с зажатой правой кнопкой мыши */
@@ -63,7 +68,7 @@ int main(void)
                    speed * (keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A]));
 
         Camera cam = orbit_camera(&orbit);
-        render_frame(&fb, &scene, &cam);
+        render_frame(&fb, &scene, &cam, threads);
         window_present(&win, &fb);
 
         /* Раз в полсекунды пишем FPS в заголовок окна */
@@ -71,7 +76,8 @@ int main(void)
         fps_frames++;
         if (fps_time >= 0.5f) {
             char title[128];
-            snprintf(title, sizeof title, "raymarcher | %.1f FPS", fps_frames / fps_time);
+            snprintf(title, sizeof title, "raymarcher | %.1f FPS | потоков: %d",
+                     fps_frames / fps_time, threads);
             SDL_SetWindowTitle(win.window, title);
             fps_time = 0.0f;
             fps_frames = 0;

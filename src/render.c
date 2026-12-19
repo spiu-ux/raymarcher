@@ -1,5 +1,9 @@
 #include "render.h"
 
+#include <pthread.h>
+#include <stdatomic.h>
+#include <unistd.h>
+
 #define MAX_STEPS 96      /* сколько шагов луч делает максимум */
 #define MAX_DIST  40.0f   /* дальше этого считаем, что луч ушёл в небо */
 #define HIT_EPS   0.001f  /* насколько близко надо подойти, чтобы считать попаданием */
@@ -118,23 +122,92 @@ static int to_byte(float c)
     return (int)(c * 255.0f + 0.5f);
 }
 
-void render_frame(Framebuffer *fb, const Scene *scene, const Camera *cam)
-{
-    /* Базис камеры: forward — вперёд, right — вправо, up — вверх */
-    vec3 forward = v_norm(v_sub(cam->target, cam->pos));
-    vec3 right   = v_norm(v_cross(forward, v3(0, 1, 0)));
-    vec3 up      = v_cross(right, forward);
+/* ----- Деление кадра между потоками ----- */
 
-    for (int y = 0; y < fb->height; y++) {
-        for (int x = 0; x < fb->width; x++) {
+#define TILE 32   /* кадр режется на квадраты 32x32 пикселя */
+
+/* Всё, что нужно потоку, чтобы считать свою часть кадра */
+typedef struct {
+    Framebuffer *fb;
+    const Scene *scene;
+    vec3 pos, forward, right, up;
+    float fov;
+    int tiles_x, tiles_total;
+    atomic_int next_tile;   /* номер следующего свободного тайла */
+} FrameJob;
+
+static void render_tile(FrameJob *job, int tile)
+{
+    Framebuffer *fb = job->fb;
+    int x0 = (tile % job->tiles_x) * TILE;
+    int y0 = (tile / job->tiles_x) * TILE;
+    int x1 = x0 + TILE < fb->width  ? x0 + TILE : fb->width;
+    int y1 = y0 + TILE < fb->height ? y0 + TILE : fb->height;
+
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
             /* Координаты пикселя на «экране» перед камерой, центр = (0, 0) */
             float u = (x + 0.5f - fb->width * 0.5f) / fb->height;
             float v = (fb->height * 0.5f - y - 0.5f) / fb->height;
 
-            vec3 rd = v_norm(v_add(v_add(v_scale(right, u), v_scale(up, v)),
-                                   v_scale(forward, cam->fov)));
-            vec3 c = trace(scene, cam->pos, rd, 1);
+            vec3 rd = v_norm(v_add(v_add(v_scale(job->right, u), v_scale(job->up, v)),
+                                   v_scale(job->forward, job->fov)));
+            vec3 c = trace(job->scene, job->pos, rd, 1);
             fb_set(fb, x, y, to_byte(c.x), to_byte(c.y), to_byte(c.z));
         }
     }
+}
+
+/*
+ * Функция потока. Поток берёт следующий свободный тайл, считает его,
+ * берёт следующий — и так пока тайлы не кончатся. atomic_fetch_add
+ * гарантирует, что два потока никогда не возьмут один и тот же тайл,
+ * поэтому мьютекс не нужен: каждый пиксель пишет ровно один поток.
+ */
+static void *worker(void *arg)
+{
+    FrameJob *job = arg;
+    for (;;) {
+        int tile = atomic_fetch_add(&job->next_tile, 1);
+        if (tile >= job->tiles_total)
+            break;
+        render_tile(job, tile);
+    }
+    return NULL;
+}
+
+void render_frame(Framebuffer *fb, const Scene *scene, const Camera *cam, int threads)
+{
+    FrameJob job;
+    job.fb    = fb;
+    job.scene = scene;
+    job.pos   = cam->pos;
+    job.fov   = cam->fov;
+    /* Базис камеры: forward — вперёд, right — вправо, up — вверх */
+    job.forward = v_norm(v_sub(cam->target, cam->pos));
+    job.right   = v_norm(v_cross(job.forward, v3(0, 1, 0)));
+    job.up      = v_cross(job.right, job.forward);
+    job.tiles_x     = (fb->width + TILE - 1) / TILE;
+    job.tiles_total = job.tiles_x * ((fb->height + TILE - 1) / TILE);
+    atomic_init(&job.next_tile, 0);
+
+    if (threads > MAX_THREADS) threads = MAX_THREADS;
+    if (threads <= 1) {
+        worker(&job);   /* один поток — считаем прямо здесь */
+        return;
+    }
+
+    /* Запускаем потоки (главный поток тоже работает) и ждём, пока все закончат */
+    pthread_t ids[MAX_THREADS];
+    for (int i = 0; i < threads - 1; i++)
+        pthread_create(&ids[i], NULL, worker, &job);
+    worker(&job);
+    for (int i = 0; i < threads - 1; i++)
+        pthread_join(ids[i], NULL);
+}
+
+int render_cpu_count(void)
+{
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int)n : 1;
 }
