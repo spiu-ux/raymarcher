@@ -1,6 +1,8 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "bench.h"
 #include "camera.h"
 #include "framebuffer.h"
 #include "render.h"
@@ -47,6 +49,18 @@ int main(int argc, char **argv)
     /* ./raymarcher --test — проверить ассемблерное ядро и выйти */
     if (argc > 1 && strcmp(argv[1], "--test") == 0)
         return run_selftest();
+
+    /* ./raymarcher --bench [ширина высота кадров] — замер скорости без окна */
+    if (argc > 1 && strcmp(argv[1], "--bench") == 0) {
+        int w = argc > 2 ? atoi(argv[2]) : 320;
+        int h = argc > 3 ? atoi(argv[3]) : 180;
+        int n = argc > 4 ? atoi(argv[4]) : 10;
+        if (w < 4 || h < 4 || n < 1) {
+            fprintf(stderr, "использование: ./raymarcher --bench [ширина высота кадров]\n");
+            return 1;
+        }
+        return run_bench(w, h, n);
+    }
 
     Framebuffer fb;
     Window win = {0};
