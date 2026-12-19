@@ -33,6 +33,8 @@ int main(int argc, char **argv)
     int threads = cpus;   /* по умолчанию — все ядра */
     int simd    = 1;      /* по умолчанию — ассемблерное ядро */
 
+    int mouse_x = -1, mouse_y = -1;   /* позиция мыши в пикселях окна */
+
     Uint64 last = SDL_GetPerformanceCounter();
     float  fps_time = 0.0f;
     int    fps_frames = 0;
@@ -59,9 +61,24 @@ int main(int argc, char **argv)
                 if (e.key.keysym.sym == SDLK_m)      simd = !simd;
                 break;
             case SDL_MOUSEMOTION:
+                mouse_x = e.motion.x;
+                mouse_y = e.motion.y;
                 /* Вращение камеры — с зажатой правой кнопкой мыши */
                 if (e.motion.state & SDL_BUTTON_RMASK)
                     orbit_rotate(&orbit, (float)e.motion.xrel, (float)e.motion.yrel);
+                break;
+            case SDL_MOUSEBUTTONDOWN:
+                /* Левый клик по фигуре — сменить её отделку */
+                if (e.button.button == SDL_BUTTON_LEFT) {
+                    Camera cam = orbit_camera(&orbit);
+                    int fx, fy;
+                    window_to_buffer(&win, &fb, e.button.x, e.button.y, &fx, &fy);
+                    scene_click(&scene, render_pick(&scene, &cam, fb.width, fb.height, fx, fy));
+                }
+                break;
+            case SDL_WINDOWEVENT:
+                if (e.window.event == SDL_WINDOWEVENT_LEAVE)
+                    mouse_x = mouse_y = -1;
                 break;
             case SDL_MOUSEWHEEL:
                 orbit_zoom(&orbit, (float)e.wheel.y);
@@ -77,6 +94,16 @@ int main(int argc, char **argv)
                    speed * (keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A]));
 
         Camera cam = orbit_camera(&orbit);
+
+        /* Какая фигура под мышью — она подсвечивается и меняет форму */
+        int hovered = -1;
+        if (mouse_x >= 0) {
+            int fx, fy;
+            window_to_buffer(&win, &fb, mouse_x, mouse_y, &fx, &fy);
+            hovered = render_pick(&scene, &cam, fb.width, fb.height, fx, fy);
+        }
+        scene_update(&scene, hovered, dt);
+
         render_frame(&fb, &scene, &cam, threads, simd);
         window_present(&win, &fb);
 

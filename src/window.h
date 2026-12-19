@@ -24,6 +24,10 @@ void window_close(Window *w);
 /* Показать кадр на экране. */
 void window_present(Window *w, const Framebuffer *fb);
 
+/* Перевести координаты мыши в окне в координаты пикселя буфера */
+void window_to_buffer(Window *w, const Framebuffer *fb, int wx, int wy,
+                      int *fx, int *fy);
+
 /* Пересоздать холст под новый размер буфера (смена разрешения). */
 int  window_resize_buffer(Window *w, int fb_w, int fb_h);
 

@@ -182,6 +182,17 @@ static void trace4(const Kernel *k, const Scene *s, const RayPacket *rays,
         out[i] = v_scale(base[i], 0.18f + 0.9f * dif);
         out[i] = v_add(out[i], v3(spec * 0.6f, spec * 0.6f, spec * 0.6f));
 
+        /* Подсветка фигуры под мышью: светящийся контур (rim light).
+           Контур ярче там, где поверхность повёрнута к нам боком. */
+        if (id[i] > 0) {
+            float hover = s->state[id[i] - 1].hover;
+            if (hover > 0.0f) {
+                float rim  = powf(1.0f - fmaxf(v_dot(n[i], v_scale(rd[i], -1.0f)), 0.0f), 3.0f);
+                vec3  glow = v_mix(base[i], v3(1, 1, 1), 0.5f);
+                out[i] = v_add(out[i], v_scale(glow, (0.08f + 0.9f * rim) * hover));
+            }
+        }
+
         if (m->reflect > 0.0f && depth > 0) {
             packet_set(&refl, i, p[i], v_reflect(rd[i], n[i]));
             need_refl[i] = 1;
@@ -315,6 +326,29 @@ void render_frame(Framebuffer *fb, const Scene *scene, const Camera *cam,
     worker(&job);
     for (int i = 0; i < threads - 1; i++)
         pthread_join(ids[i], NULL);
+}
+
+int render_pick(const Scene *scene, const Camera *cam, int fb_w, int fb_h,
+                int x, int y)
+{
+    /* Тот же луч, что для пикселя (x, y), но только один */
+    FrameJob job;
+    Framebuffer fake = { fb_w, fb_h, NULL };
+    job.fb      = &fake;
+    job.fov     = cam->fov;
+    job.forward = v_norm(v_sub(cam->target, cam->pos));
+    job.right   = v_norm(v_cross(job.forward, v3(0, 1, 0)));
+    job.up      = v_cross(job.right, job.forward);
+
+    RayPacket rays;
+    packet_set(&rays, 0, cam->pos, pixel_dir(&job, x, y));
+    for (int i = 1; i < 4; i++)
+        packet_set_dummy(&rays, i);
+
+    float t[4], id[4];
+    KERNEL_SSE.march4(rays.data, scene->objects, scene->count, t, id);
+    /* id 0 — пол, -1 — небо: это «не фигура» */
+    return id[0] >= 1.0f ? (int)id[0] - 1 : -1;
 }
 
 int render_cpu_count(void)

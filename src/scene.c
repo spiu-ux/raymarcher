@@ -1,12 +1,25 @@
 #include "scene.h"
 
+/* Как отражает и бликует каждая отделка */
+static const float FINISH_REFLECT[FINISH_COUNT] = { 0.00f, 0.25f, 0.85f };
+static const float FINISH_SHINE[FINISH_COUNT]   = { 24.0f, 64.0f, 96.0f };
+
+static void apply_finish(Scene *s, int i, int finish)
+{
+    s->state[i].finish     = finish;
+    s->materials[i].reflect = FINISH_REFLECT[finish];
+    s->materials[i].shine   = FINISH_SHINE[finish];
+}
+
 /* Добавить фигуру в сцену */
 static void add(Scene *s, float x, float y, float z, float radius,
-                float half, float round, float morph, Material m)
+                float half, float round, float morph, vec3 color, int finish)
 {
-    s->objects[s->count]   = (SdfObject){ x, y, z, radius, half, round, morph, 0.0f };
-    s->materials[s->count] = m;
-    s->count++;
+    int i = s->count++;
+    s->objects[i]   = (SdfObject){ x, y, z, radius, half, round, morph, 0.0f };
+    s->materials[i] = (Material){ color, 0.0f, 0.0f };
+    s->state[i]     = (ObjectState){ morph, 0.0f, finish };
+    apply_finish(s, i, finish);
 }
 
 void scene_init(Scene *s)
@@ -14,15 +27,40 @@ void scene_init(Scene *s)
     s->count = 0;
     s->floor = (Material){ v3(0.80f, 0.80f, 0.80f), 0.10f, 16.0f };
 
-    /*      центр                  радиус куб   скругл. форма  материал */
-    add(s, -1.50f, 0.70f,  0.00f,  0.70f, 0.52f, 0.14f, 0.0f,
-        (Material){ v3(0.50f, 0.47f, 0.87f), 0.00f, 24.0f });   /* фиолетовый матовый шар */
-    add(s,  0.05f, 0.56f, -0.70f,  0.56f, 0.42f, 0.12f, 1.0f,
-        (Material){ v3(0.90f, 0.90f, 0.92f), 0.85f, 96.0f });   /* зеркальный куб */
-    add(s,  1.45f, 0.60f,  0.25f,  0.60f, 0.45f, 0.12f, 0.0f,
-        (Material){ v3(0.85f, 0.35f, 0.19f), 0.25f, 64.0f });   /* оранжевый глянцевый шар */
-    add(s,  0.35f, 0.32f,  1.10f,  0.32f, 0.24f, 0.07f, 0.0f,
-        (Material){ v3(0.11f, 0.62f, 0.46f), 0.05f, 32.0f });   /* маленький зелёный шар */
+    /*      центр                  радиус куб   скругл. форма  цвет                       отделка */
+    add(s, -1.50f, 0.70f,  0.00f,  0.70f, 0.52f, 0.14f, 0.0f, v3(0.50f, 0.47f, 0.87f), FINISH_MATTE);
+    add(s,  0.05f, 0.56f, -0.70f,  0.56f, 0.42f, 0.12f, 1.0f, v3(0.90f, 0.90f, 0.92f), FINISH_MIRROR);
+    add(s,  1.45f, 0.60f,  0.25f,  0.60f, 0.45f, 0.12f, 0.0f, v3(0.85f, 0.35f, 0.19f), FINISH_GLOSSY);
+    add(s,  0.35f, 0.32f,  1.10f,  0.32f, 0.24f, 0.07f, 0.0f, v3(0.11f, 0.62f, 0.46f), FINISH_MATTE);
+}
+
+/* Сглаживание: медленно в начале, быстро в середине, медленно в конце */
+static float smoothstep01(float x)
+{
+    x = clampf(x, 0.0f, 1.0f);
+    return x * x * (3.0f - 2.0f * x);
+}
+
+void scene_update(Scene *s, int hovered, float dt)
+{
+    const float speed = 2.5f;   /* полный переход примерно за 0.4 секунды */
+    for (int i = 0; i < s->count; i++) {
+        ObjectState *st = &s->state[i];
+        float target = (i == hovered) ? 1.0f : 0.0f;
+        /* hover равномерно движется к цели */
+        if (st->hover < target) st->hover = fminf(target, st->hover + speed * dt);
+        if (st->hover > target) st->hover = fmaxf(target, st->hover - speed * dt);
+        /* форма: от base_morph к противоположной, со сглаживанием */
+        float k = smoothstep01(st->hover);
+        s->objects[i].morph = mixf(st->base_morph, 1.0f - st->base_morph, k);
+    }
+}
+
+void scene_click(Scene *s, int object)
+{
+    if (object < 0 || object >= s->count)
+        return;
+    apply_finish(s, object, (s->state[object].finish + 1) % FINISH_COUNT);
 }
 
 /* Расстояние до скруглённого куба с центром в начале координат */

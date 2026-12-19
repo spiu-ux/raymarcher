@@ -32,14 +32,35 @@ typedef struct {
     float shine;        /* резкость блика: больше — блик меньше и ярче */
 } Material;
 
+/* Отделка поверхности, которую переключает клик мышью */
+enum { FINISH_MATTE, FINISH_GLOSSY, FINISH_MIRROR, FINISH_COUNT };
+
+/* Интерактивное состояние фигуры */
 typedef struct {
-    SdfObject objects[MAX_OBJECTS];
-    Material  materials[MAX_OBJECTS];  /* материал фигуры i */
-    Material  floor;                   /* материал пола */
-    int       count;
+    float base_morph;   /* форма в покое: 0 = шар, 1 = куб */
+    float hover;        /* 0..1, плавно растёт, пока на фигуру навели мышь */
+    int   finish;       /* текущая отделка (FINISH_*) */
+} ObjectState;
+
+typedef struct {
+    SdfObject   objects[MAX_OBJECTS];
+    Material    materials[MAX_OBJECTS];  /* материал фигуры i */
+    ObjectState state[MAX_OBJECTS];
+    Material    floor;                   /* материал пола */
+    int         count;
 } Scene;
 
 void scene_init(Scene *s);
+
+/*
+ * Анимация за время dt секунд. hovered — номер фигуры под мышью
+ * (-1 — ни одной). Фигура под мышью подсвечивается и перетекает
+ * в другую форму: шар -> куб, куб -> шар.
+ */
+void scene_update(Scene *s, int hovered, float dt);
+
+/* Клик по фигуре: переключить отделку матовая -> глянец -> зеркало */
+void scene_click(Scene *s, int object);
 
 /*
  * Расстояние от точки p до ближайшей поверхности сцены.

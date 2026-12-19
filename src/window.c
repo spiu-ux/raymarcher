@@ -60,3 +60,13 @@ void window_close(Window *w)
     if (w->window)   SDL_DestroyWindow(w->window);
     SDL_Quit();
 }
+
+void window_to_buffer(Window *w, const Framebuffer *fb, int wx, int wy,
+                      int *fx, int *fy)
+{
+    /* Кадр растянут на всё окно, поэтому просто пропорция */
+    int ww, wh;
+    SDL_GetWindowSize(w->window, &ww, &wh);
+    *fx = wx * fb->width / (ww > 0 ? ww : 1);
+    *fy = wy * fb->height / (wh > 0 ? wh : 1);
+}
