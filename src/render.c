@@ -110,10 +110,15 @@ static void soft_shadow4(const Kernel *k, const Scene *s, const vec3 p[4],
         res[i] = clampf(res[i], 0.0f, 1.0f);
 }
 
-static vec3 sky(vec3 rd)
+/* Небо: градиент от горизонта к зениту, диск солнца и ореол вокруг него */
+static vec3 sky(const Atmosphere *a, vec3 rd)
 {
-    float k = clampf(rd.y, 0.0f, 1.0f);
-    return v_mix(v3(0.85f, 0.88f, 0.93f), v3(0.35f, 0.55f, 0.85f), k);
+    float k   = clampf(rd.y * 1.6f, 0.0f, 1.0f);
+    vec3  col = v_mix(a->sky_horizon, a->sky_top, k);
+    float s   = fmaxf(v_dot(rd, a->sun_dir), 0.0f);
+    col = v_add(col, v_scale(a->sun_color, powf(s, 400.0f) * 3.0f));  /* диск */
+    col = v_add(col, v_scale(a->sun_color, powf(s, 8.0f) * 0.15f));   /* ореол */
+    return col;
 }
 
 /* Цвет поверхности в точке: у пола — шахматная клетка */
@@ -121,7 +126,7 @@ static vec3 surface_color(const Scene *s, int id, vec3 p)
 {
     if (id == 0) {
         int check = ((int)floorf(p.x) + (int)floorf(p.z)) & 1;
-        return check ? v3(0.88f, 0.88f, 0.88f) : v3(0.70f, 0.70f, 0.72f);
+        return check ? s->atm.floor_a : s->atm.floor_b;
     }
     return scene_material(s, id)->color;
 }
@@ -136,7 +141,8 @@ static void trace4(const Kernel *k, const Scene *s, const RayPacket *rays,
     float t[4], idf[4];
     k->march4(rays->data, s->objects, s->count, t, idf);
 
-    vec3 sun = v_norm(v3(-0.5f, 0.8f, 0.4f));
+    const Atmosphere *atm = &s->atm;
+    vec3 sun = atm->sun_dir;
     vec3 p[4], n[4], rd[4], base[4];
     int  id[4], hit[4], lit[4];
     float diffuse[4];
@@ -171,7 +177,7 @@ static void trace4(const Kernel *k, const Scene *s, const RayPacket *rays,
         if (!live[i])
             continue;
         if (!hit[i]) {
-            out[i] = sky(rd[i]);
+            out[i] = sky(atm, rd[i]);
             continue;
         }
         const Material *m = scene_material(s, id[i]);
@@ -179,8 +185,10 @@ static void trace4(const Kernel *k, const Scene *s, const RayPacket *rays,
         vec3  half = v_norm(v_sub(sun, rd[i]));
         float spec = powf(fmaxf(v_dot(n[i], half), 0.0f), m->shine) * dif;
 
-        out[i] = v_scale(base[i], 0.18f + 0.9f * dif);
-        out[i] = v_add(out[i], v3(spec * 0.6f, spec * 0.6f, spec * 0.6f));
+        /* свет = рассеянный (ambient) + солнце с тенью; блик цвета солнца */
+        vec3 light = v_add(atm->ambient, v_scale(atm->sun_color, dif));
+        out[i] = v_mul(base[i], light);
+        out[i] = v_add(out[i], v_scale(atm->sun_color, spec * 0.6f));
 
         /* Подсветка фигуры под мышью: светящийся контур (rim light).
            Контур ярче там, где поверхность повёрнута к нам боком. */
@@ -212,13 +220,38 @@ static void trace4(const Kernel *k, const Scene *s, const RayPacket *rays,
             out[i] = v_mix(out[i], v_mul(rc[i], tint), m->reflect);
         }
     }
+
+    /* 5. Туман: чем дальше точка, тем сильнее она растворяется в цвете горизонта */
+    for (int i = 0; i < 4; i++)
+        if (hit[i]) {
+            float f = 1.0f - expf(-atm->fog * t[i] * t[i]);
+            out[i] = v_mix(out[i], atm->sky_horizon, f);
+        }
 }
 
-/* Перевести цвет 0..1 в байт 0..255 с гамма-коррекцией */
+/* ----- Постобработка: из «физического» цвета в пиксель экрана ----- */
+
+/* Тональная компрессия ACES (приближение Нарковица): мягко сжимает
+   яркие места, чтобы они не превращались в сплошное белое пятно */
+static float aces(float x)
+{
+    return clampf((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f), 0.0f, 1.0f);
+}
+
+/* Гамма-коррекция и перевод 0..1 -> 0..255 */
 static int to_byte(float c)
 {
-    c = powf(clampf(c, 0.0f, 1.0f), 1.0f / 2.2f);
-    return (int)(c * 255.0f + 0.5f);
+    return (int)(powf(c, 1.0f / 2.2f) * 255.0f + 0.5f);
+}
+
+static void put_pixel(Framebuffer *fb, const Atmosphere *atm, int x, int y, vec3 c)
+{
+    /* выдержка и виньетка (углы кадра темнее центра) */
+    float dx = (x + 0.5f) / fb->width - 0.5f;
+    float dy = (y + 0.5f) / fb->height - 0.5f;
+    float v  = 1.0f - atm->vignette * (dx * dx + dy * dy) * 2.0f;
+    c = v_scale(c, atm->exposure * v);
+    fb_set(fb, x, y, to_byte(aces(c.x)), to_byte(aces(c.y)), to_byte(aces(c.z)));
 }
 
 /* ----- Деление кадра между потоками ----- */
@@ -272,8 +305,7 @@ static void render_tile(FrameJob *job, int tile)
 
             for (int i = 0; i < 4; i++)
                 if (live[i])
-                    fb_set(fb, x + i, y, to_byte(color[i].x),
-                           to_byte(color[i].y), to_byte(color[i].z));
+                    put_pixel(fb, &job->scene->atm, x + i, y, color[i]);
         }
     }
 }

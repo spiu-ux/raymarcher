@@ -25,6 +25,7 @@ static void add(Scene *s, float x, float y, float z, float radius,
 void scene_init(Scene *s)
 {
     s->count = 0;
+    s->atm   = atmosphere_mix(&PRESETS[PRESET_STUDIO], &PRESETS[PRESET_STUDIO], 0.0f);
     s->floor = (Material){ v3(0.80f, 0.80f, 0.80f), 0.10f, 16.0f };
 
     /*      центр                  радиус куб   скругл. форма  цвет                       отделка */

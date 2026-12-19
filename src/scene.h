@@ -1,6 +1,7 @@
 #ifndef SCENE_H
 #define SCENE_H
 
+#include "atmosphere.h"
 #include "vec3.h"
 
 #define MAX_OBJECTS 8
@@ -47,6 +48,7 @@ typedef struct {
     Material    materials[MAX_OBJECTS];  /* материал фигуры i */
     ObjectState state[MAX_OBJECTS];
     Material    floor;                   /* материал пола */
+    Atmosphere  atm;                     /* небо, солнце, туман */
     int         count;
 } Scene;
 
