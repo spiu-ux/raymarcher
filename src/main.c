@@ -1,5 +1,6 @@
 #include <stdio.h>
 
+#include "camera.h"
 #include "framebuffer.h"
 #include "render.h"
 #include "scene.h"
@@ -13,29 +14,68 @@ int main(void)
     Framebuffer fb;
     Window win = {0};
     Scene  scene;
-    Camera cam = { v3(0.0f, 1.6f, 4.2f), v3(0.0f, 0.6f, 0.0f), 1.6f };
+    Orbit  orbit;
 
     scene_init(&scene);
+    orbit_init(&orbit);
     if (fb_create(&fb, FB_W, FB_H) != 0)
         return 1;
     if (window_open(&win, "raymarcher", 1280, 720, FB_W, FB_H) != 0)
         return 1;
 
+    Uint64 last = SDL_GetPerformanceCounter();
+    float  fps_time = 0.0f;
+    int    fps_frames = 0;
+
     int running = 1;
     while (running) {
+        /* Сколько секунд прошло с прошлого кадра */
+        Uint64 now = SDL_GetPerformanceCounter();
+        float dt = (float)(now - last) / (float)SDL_GetPerformanceFrequency();
+        last = now;
+
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_QUIT)
+            switch (e.type) {
+            case SDL_QUIT:
                 running = 0;
-            if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)
-                running = 0;
-            /* F12 — сохранить текущий кадр */
-            if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_F12)
-                fb_save_ppm(&fb, "frame.ppm");
+                break;
+            case SDL_KEYDOWN:
+                if (e.key.keysym.sym == SDLK_ESCAPE) running = 0;
+                if (e.key.keysym.sym == SDLK_F12)    fb_save_ppm(&fb, "frame.ppm");
+                break;
+            case SDL_MOUSEMOTION:
+                /* Вращение камеры — с зажатой правой кнопкой мыши */
+                if (e.motion.state & SDL_BUTTON_RMASK)
+                    orbit_rotate(&orbit, (float)e.motion.xrel, (float)e.motion.yrel);
+                break;
+            case SDL_MOUSEWHEEL:
+                orbit_zoom(&orbit, (float)e.wheel.y);
+                break;
+            }
         }
 
+        /* WASD — перемещение точки, вокруг которой летает камера */
+        const Uint8 *keys = SDL_GetKeyboardState(NULL);
+        float speed = 2.5f * dt;
+        orbit_move(&orbit,
+                   speed * (keys[SDL_SCANCODE_W] - keys[SDL_SCANCODE_S]),
+                   speed * (keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A]));
+
+        Camera cam = orbit_camera(&orbit);
         render_frame(&fb, &scene, &cam);
         window_present(&win, &fb);
+
+        /* Раз в полсекунды пишем FPS в заголовок окна */
+        fps_time += dt;
+        fps_frames++;
+        if (fps_time >= 0.5f) {
+            char title[128];
+            snprintf(title, sizeof title, "raymarcher | %.1f FPS", fps_frames / fps_time);
+            SDL_SetWindowTitle(win.window, title);
+            fps_time = 0.0f;
+            fps_frames = 0;
+        }
     }
 
     window_close(&win);
