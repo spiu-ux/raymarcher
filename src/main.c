@@ -1,16 +1,22 @@
 #include <stdio.h>
+#include <string.h>
 
 #include "camera.h"
 #include "framebuffer.h"
 #include "render.h"
 #include "scene.h"
+#include "selftest.h"
 #include "window.h"
 
 #define FB_W 320
 #define FB_H 180
 
-int main(void)
+int main(int argc, char **argv)
 {
+    /* ./raymarcher --test — проверить ассемблерное ядро и выйти */
+    if (argc > 1 && strcmp(argv[1], "--test") == 0)
+        return run_selftest();
+
     Framebuffer fb;
     Window win = {0};
     Scene  scene;
@@ -25,6 +31,7 @@ int main(void)
 
     int cpus    = render_cpu_count();
     int threads = cpus;   /* по умолчанию — все ядра */
+    int simd    = 1;      /* по умолчанию — ассемблерное ядро */
 
     Uint64 last = SDL_GetPerformanceCounter();
     float  fps_time = 0.0f;
@@ -48,6 +55,8 @@ int main(void)
                 if (e.key.keysym.sym == SDLK_F12)    fb_save_ppm(&fb, "frame.ppm");
                 /* T — переключить: один поток / все ядра */
                 if (e.key.keysym.sym == SDLK_t)      threads = threads == 1 ? cpus : 1;
+                /* M — переключить ядро: C / ассемблер SSE */
+                if (e.key.keysym.sym == SDLK_m)      simd = !simd;
                 break;
             case SDL_MOUSEMOTION:
                 /* Вращение камеры — с зажатой правой кнопкой мыши */
@@ -68,7 +77,7 @@ int main(void)
                    speed * (keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A]));
 
         Camera cam = orbit_camera(&orbit);
-        render_frame(&fb, &scene, &cam, threads);
+        render_frame(&fb, &scene, &cam, threads, simd);
         window_present(&win, &fb);
 
         /* Раз в полсекунды пишем FPS в заголовок окна */
@@ -76,8 +85,8 @@ int main(void)
         fps_frames++;
         if (fps_time >= 0.5f) {
             char title[128];
-            snprintf(title, sizeof title, "raymarcher | %.1f FPS | потоков: %d",
-                     fps_frames / fps_time, threads);
+            snprintf(title, sizeof title, "raymarcher | %.1f FPS | потоков: %d | ядро: %s",
+                     fps_frames / fps_time, threads, simd ? "SSE" : "C");
             SDL_SetWindowTitle(win.window, title);
             fps_time = 0.0f;
             fps_frames = 0;

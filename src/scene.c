@@ -40,14 +40,14 @@ static float sdf_round_box(vec3 p, float half, float round)
     return outside + inside - round;
 }
 
-float scene_sdf(const Scene *s, vec3 p, int *id)
+float objects_sdf(const SdfObject *objs, int count, vec3 p, int *id)
 {
     /* Пол — плоскость y = 0: расстояние до неё равно высоте точки */
     float best = p.y;
     *id = 0;
 
-    for (int i = 0; i < s->count; i++) {
-        const SdfObject *o = &s->objects[i];
+    for (int i = 0; i < count; i++) {
+        const SdfObject *o = &objs[i];
         vec3 q = v_sub(p, v3(o->cx, o->cy, o->cz));   /* точка относительно центра */
 
         float d_sphere = v_len(q) - o->radius;
@@ -60,6 +60,11 @@ float scene_sdf(const Scene *s, vec3 p, int *id)
         }
     }
     return best;
+}
+
+float scene_sdf(const Scene *s, vec3 p, int *id)
+{
+    return objects_sdf(s->objects, s->count, p, id);
 }
 
 const Material *scene_material(const Scene *s, int id)

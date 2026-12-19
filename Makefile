@@ -7,14 +7,22 @@ CFLAGS  = -std=c11 -O2 -Wall -Wextra -g -pthread -D_POSIX_C_SOURCE=200809L \
           $(shell sdl2-config --cflags)
 LDLIBS  = $(shell sdl2-config --libs) -lm -pthread
 
+ASM     = nasm
+ASFLAGS = -f elf64 -g
+
 SRC     = $(wildcard src/*.c)
-OBJ     = $(patsubst src/%.c,build/%.o,$(SRC))
+ASMSRC  = $(wildcard src/*.asm)
+OBJ     = $(patsubst src/%.c,build/%.o,$(SRC)) $(patsubst src/%.asm,build/%.o,$(ASMSRC))
 
 raymarcher: $(OBJ)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 build/%.o: src/%.c src/*.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+# Ассемблерные файлы собирает NASM
+build/%.o: src/%.asm | build
+	$(ASM) $(ASFLAGS) -o $@ $<
 
 build:
 	mkdir -p build

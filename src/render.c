@@ -4,64 +4,110 @@
 #include <stdatomic.h>
 #include <unistd.h>
 
-#define MAX_STEPS 96      /* сколько шагов луч делает максимум */
-#define MAX_DIST  40.0f   /* дальше этого считаем, что луч ушёл в небо */
-#define HIT_EPS   0.001f  /* насколько близко надо подойти, чтобы считать попаданием */
+#include "kernel.h"
 
 /*
- * Ray marching («шагание по лучу»).
- * Из точки ro в направлении rd идём шагами. Длина каждого шага —
- * расстояние до ближайшей поверхности (его даёт scene_sdf), поэтому
- * мы никогда не «перепрыгнем» через объект.
- * Возвращает пройденное расстояние t или -1, если ничего не встретили.
+ * Рендер работает ПАКЕТАМИ: 4 соседних пикселя в строке считаются вместе.
+ * Все тяжёлые вычисления (шагание лучей, нормали, тени) идут через ядро
+ * kernel->march4 / kernel->sdf4, а ядро бывает на C или на ассемблере.
+ * Поэтому режимы «C» и «SIMD» отличаются только ядром — сравнение честное.
  */
-static float march(const Scene *s, vec3 ro, vec3 rd, int *id)
+
+/* Луч-«пустышка» для лишних мест в пакете: сразу улетает в небо */
+#define DUMMY_Y 1000.0f
+
+/* ----- Пакет лучей: 4 начала и 4 направления ----- */
+
+typedef struct {
+    float data[24];   /* ox[4] oy[4] oz[4] dx[4] dy[4] dz[4] */
+} RayPacket;
+
+static void packet_set(RayPacket *r, int lane, vec3 o, vec3 d)
 {
-    float t = 0.0f;
-    for (int i = 0; i < MAX_STEPS; i++) {
-        float d = scene_sdf(s, v_add(ro, v_scale(rd, t)), id);
-        if (d < HIT_EPS * t)
-            return t;
-        t += d;
-        if (t > MAX_DIST)
-            break;
-    }
-    return -1.0f;
+    r->data[lane]      = o.x;
+    r->data[4 + lane]  = o.y;
+    r->data[8 + lane]  = o.z;
+    r->data[12 + lane] = d.x;
+    r->data[16 + lane] = d.y;
+    r->data[20 + lane] = d.z;
 }
+
+static void packet_set_dummy(RayPacket *r, int lane)
+{
+    packet_set(r, lane, v3(0.0f, DUMMY_Y, 0.0f), v3(0.0f, 1.0f, 0.0f));
+}
+
+/* ----- Освещение ----- */
 
 /*
  * Нормаль — направление «наружу» от поверхности, градиент SDF.
- * Берём 4 точки вокруг p по вершинам тетраэдра: это дешевле, чем
- * 6 точек по осям, и даёт тот же результат.
+ * Берём 4 точки вокруг p по вершинам тетраэдра. 4 точки — ровно
+ * один вызов sdf4, то есть одна «порция» для SIMD.
  */
-static vec3 normal_at(const Scene *s, vec3 p)
+static vec3 normal_at(const Kernel *k, const Scene *s, vec3 p)
 {
     const float h = 0.0015f;
-    const vec3 k[4] = { {1, -1, -1}, {-1, -1, 1}, {-1, 1, -1}, {1, 1, 1} };
+    const vec3 dir[4] = { {1, -1, -1}, {-1, -1, 1}, {-1, 1, -1}, {1, 1, 1} };
+    float px[4], py[4], pz[4], d[4], id[4];
+    for (int i = 0; i < 4; i++) {
+        px[i] = p.x + dir[i].x * h;
+        py[i] = p.y + dir[i].y * h;
+        pz[i] = p.z + dir[i].z * h;
+    }
+    k->sdf4(px, py, pz, s->objects, s->count, d, id);
+
     vec3 n = v3(0, 0, 0);
-    int id;
     for (int i = 0; i < 4; i++)
-        n = v_add(n, v_scale(k[i], scene_sdf(s, v_add(p, v_scale(k[i], h)), &id)));
+        n = v_add(n, v_scale(dir[i], d[i]));
     return v_norm(n);
 }
 
 /*
- * Мягкая тень. Идём от точки к солнцу и следим, насколько близко
- * луч проходит мимо препятствий. Прошёл совсем рядом — полутень,
- * упёрся — полная тень. Возвращает 0 (тень) .. 1 (свет).
+ * Мягкие тени сразу для 4 точек. Из каждой точки идём к солнцу и следим,
+ * насколько близко луч проходит мимо препятствий: прошёл рядом — полутень,
+ * упёрся — полная тень. res[i]: 0 = тень, 1 = свет.
  */
-static float soft_shadow(const Scene *s, vec3 p, vec3 dir)
+static void soft_shadow4(const Kernel *k, const Scene *s, const vec3 p[4],
+                         vec3 dir, const int need[4], float res[4])
 {
-    float res = 1.0f, t = 0.02f;
-    int id;
-    for (int i = 0; i < 40 && t < 10.0f; i++) {
-        float h = scene_sdf(s, v_add(p, v_scale(dir, t)), &id);
-        res = fminf(res, 8.0f * h / t);
-        if (res < 0.001f)
-            break;
-        t += clampf(h, 0.02f, 0.4f);
+    float t[4] = { 0.02f, 0.02f, 0.02f, 0.02f };
+    int active[4];
+    for (int i = 0; i < 4; i++) {
+        res[i]    = 1.0f;
+        active[i] = need[i];
     }
-    return clampf(res, 0.0f, 1.0f);
+
+    for (int step = 0; step < 40; step++) {
+        float px[4], py[4], pz[4], h[4], id[4];
+        int any = 0;
+        for (int i = 0; i < 4; i++) {
+            if (active[i] && t[i] >= 10.0f)
+                active[i] = 0;
+            if (active[i]) {
+                px[i] = p[i].x + dir.x * t[i];
+                py[i] = p[i].y + dir.y * t[i];
+                pz[i] = p[i].z + dir.z * t[i];
+                any = 1;
+            } else {
+                px[i] = 0.0f; py[i] = DUMMY_Y; pz[i] = 0.0f;
+            }
+        }
+        if (!any)
+            break;
+
+        k->sdf4(px, py, pz, s->objects, s->count, h, id);
+
+        for (int i = 0; i < 4; i++) {
+            if (!active[i])
+                continue;
+            res[i] = fminf(res[i], 8.0f * h[i] / t[i]);
+            if (res[i] < 0.001f)
+                active[i] = 0;
+            t[i] += clampf(h[i], 0.02f, 0.4f);
+        }
+    }
+    for (int i = 0; i < 4; i++)
+        res[i] = clampf(res[i], 0.0f, 1.0f);
 }
 
 static vec3 sky(vec3 rd)
@@ -80,39 +126,81 @@ static vec3 surface_color(const Scene *s, int id, vec3 p)
     return scene_material(s, id)->color;
 }
 
-/* Цвет, который видно вдоль луча. depth — сколько ещё раз можно отражаться */
-static vec3 trace(const Scene *s, vec3 ro, vec3 rd, int depth)
+/*
+ * Цвет вдоль 4 лучей пакета. live[i] = 0 — место пустое, считать не нужно.
+ * depth — сколько ещё раз можно отражаться.
+ */
+static void trace4(const Kernel *k, const Scene *s, const RayPacket *rays,
+                   const int live[4], int depth, vec3 out[4])
 {
-    int id;
-    float t = march(s, ro, rd, &id);
-    if (t < 0.0f)
-        return sky(rd);
+    float t[4], idf[4];
+    k->march4(rays->data, s->objects, s->count, t, idf);
 
-    vec3 p   = v_add(ro, v_scale(rd, t));
-    vec3 n   = normal_at(s, p);
     vec3 sun = v_norm(v3(-0.5f, 0.8f, 0.4f));
-    const Material *m = scene_material(s, id);
+    vec3 p[4], n[4], rd[4], base[4];
+    int  id[4], hit[4], lit[4];
+    float diffuse[4];
 
-    /* Свет от солнца с учётом тени */
-    float diffuse = fmaxf(v_dot(n, sun), 0.0f);
-    if (diffuse > 0.0f)
-        diffuse *= soft_shadow(s, v_add(p, v_scale(n, 0.01f)), sun);
-
-    /* Блик (модель Блинна): яркое пятно там, где отражение смотрит в камеру */
-    vec3  half = v_norm(v_sub(sun, rd));
-    float spec = powf(fmaxf(v_dot(n, half), 0.0f), m->shine) * diffuse;
-
-    vec3 base  = surface_color(s, id, p);
-    vec3 color = v_scale(base, 0.18f + 0.9f * diffuse);
-    color = v_add(color, v3(spec * 0.6f, spec * 0.6f, spec * 0.6f));
-
-    /* Отражение: выпускаем новый луч в отражённом направлении */
-    if (m->reflect > 0.0f && depth > 0) {
-        vec3 r  = v_reflect(rd, n);
-        vec3 rc = trace(s, v_add(p, v_scale(n, 0.01f)), r, depth - 1);
-        color = v_mix(color, v_mul(rc, v_mix(v3(1, 1, 1), base, 0.3f)), m->reflect);
+    /* 1. Где попали: точка, нормаль, свет без учёта тени */
+    for (int i = 0; i < 4; i++) {
+        rd[i]  = v3(rays->data[12 + i], rays->data[16 + i], rays->data[20 + i]);
+        id[i]  = (int)idf[i];
+        hit[i] = live[i] && id[i] >= 0;
+        lit[i] = 0;
+        if (!hit[i])
+            continue;
+        vec3 o = v3(rays->data[i], rays->data[4 + i], rays->data[8 + i]);
+        p[i]       = v_add(o, v_scale(rd[i], t[i]));
+        n[i]       = normal_at(k, s, p[i]);
+        base[i]    = surface_color(s, id[i], p[i]);
+        diffuse[i] = fmaxf(v_dot(n[i], sun), 0.0f);
+        lit[i]     = diffuse[i] > 0.0f;
+        p[i]       = v_add(p[i], v_scale(n[i], 0.01f));  /* чуть над поверхностью */
     }
-    return color;
+
+    /* 2. Тени — сразу для всех четырёх */
+    float shadow[4];
+    soft_shadow4(k, s, p, sun, lit, shadow);
+
+    /* 3. Цвет поверхности: рассеянный свет + блик (модель Блинна) */
+    RayPacket refl;
+    int need_refl[4], any_refl = 0;
+    for (int i = 0; i < 4; i++) {
+        need_refl[i] = 0;
+        packet_set_dummy(&refl, i);
+        if (!live[i])
+            continue;
+        if (!hit[i]) {
+            out[i] = sky(rd[i]);
+            continue;
+        }
+        const Material *m = scene_material(s, id[i]);
+        float dif  = lit[i] ? diffuse[i] * shadow[i] : 0.0f;
+        vec3  half = v_norm(v_sub(sun, rd[i]));
+        float spec = powf(fmaxf(v_dot(n[i], half), 0.0f), m->shine) * dif;
+
+        out[i] = v_scale(base[i], 0.18f + 0.9f * dif);
+        out[i] = v_add(out[i], v3(spec * 0.6f, spec * 0.6f, spec * 0.6f));
+
+        if (m->reflect > 0.0f && depth > 0) {
+            packet_set(&refl, i, p[i], v_reflect(rd[i], n[i]));
+            need_refl[i] = 1;
+            any_refl = 1;
+        }
+    }
+
+    /* 4. Отражения: новый пакет из отражённых лучей */
+    if (any_refl) {
+        vec3 rc[4];
+        trace4(k, s, &refl, need_refl, depth - 1, rc);
+        for (int i = 0; i < 4; i++) {
+            if (!need_refl[i])
+                continue;
+            const Material *m = scene_material(s, id[i]);
+            vec3 tint = v_mix(v3(1, 1, 1), base[i], 0.3f);
+            out[i] = v_mix(out[i], v_mul(rc[i], tint), m->reflect);
+        }
+    }
 }
 
 /* Перевести цвет 0..1 в байт 0..255 с гамма-коррекцией */
@@ -128,13 +216,24 @@ static int to_byte(float c)
 
 /* Всё, что нужно потоку, чтобы считать свою часть кадра */
 typedef struct {
-    Framebuffer *fb;
-    const Scene *scene;
+    Framebuffer  *fb;
+    const Scene  *scene;
+    const Kernel *kernel;
     vec3 pos, forward, right, up;
     float fov;
     int tiles_x, tiles_total;
     atomic_int next_tile;   /* номер следующего свободного тайла */
 } FrameJob;
+
+static vec3 pixel_dir(const FrameJob *job, int x, int y)
+{
+    /* Координаты пикселя на «экране» перед камерой, центр = (0, 0) */
+    const Framebuffer *fb = job->fb;
+    float u = (x + 0.5f - fb->width * 0.5f) / fb->height;
+    float v = (fb->height * 0.5f - y - 0.5f) / fb->height;
+    return v_norm(v_add(v_add(v_scale(job->right, u), v_scale(job->up, v)),
+                        v_scale(job->forward, job->fov)));
+}
 
 static void render_tile(FrameJob *job, int tile)
 {
@@ -145,15 +244,25 @@ static void render_tile(FrameJob *job, int tile)
     int y1 = y0 + TILE < fb->height ? y0 + TILE : fb->height;
 
     for (int y = y0; y < y1; y++) {
-        for (int x = x0; x < x1; x++) {
-            /* Координаты пикселя на «экране» перед камерой, центр = (0, 0) */
-            float u = (x + 0.5f - fb->width * 0.5f) / fb->height;
-            float v = (fb->height * 0.5f - y - 0.5f) / fb->height;
+        for (int x = x0; x < x1; x += 4) {
+            /* Пакет из 4 соседних пикселей строки */
+            RayPacket rays;
+            int  live[4];
+            vec3 color[4];
+            for (int i = 0; i < 4; i++) {
+                live[i] = x + i < x1;
+                if (live[i])
+                    packet_set(&rays, i, job->pos, pixel_dir(job, x + i, y));
+                else
+                    packet_set_dummy(&rays, i);
+            }
 
-            vec3 rd = v_norm(v_add(v_add(v_scale(job->right, u), v_scale(job->up, v)),
-                                   v_scale(job->forward, job->fov)));
-            vec3 c = trace(job->scene, job->pos, rd, 1);
-            fb_set(fb, x, y, to_byte(c.x), to_byte(c.y), to_byte(c.z));
+            trace4(job->kernel, job->scene, &rays, live, 1, color);
+
+            for (int i = 0; i < 4; i++)
+                if (live[i])
+                    fb_set(fb, x + i, y, to_byte(color[i].x),
+                           to_byte(color[i].y), to_byte(color[i].z));
         }
     }
 }
@@ -176,13 +285,15 @@ static void *worker(void *arg)
     return NULL;
 }
 
-void render_frame(Framebuffer *fb, const Scene *scene, const Camera *cam, int threads)
+void render_frame(Framebuffer *fb, const Scene *scene, const Camera *cam,
+                  int threads, int simd)
 {
     FrameJob job;
-    job.fb    = fb;
-    job.scene = scene;
-    job.pos   = cam->pos;
-    job.fov   = cam->fov;
+    job.fb     = fb;
+    job.scene  = scene;
+    job.kernel = simd ? &KERNEL_SSE : &KERNEL_C;
+    job.pos    = cam->pos;
+    job.fov    = cam->fov;
     /* Базис камеры: forward — вперёд, right — вправо, up — вверх */
     job.forward = v_norm(v_sub(cam->target, cam->pos));
     job.right   = v_norm(v_cross(job.forward, v3(0, 1, 0)));

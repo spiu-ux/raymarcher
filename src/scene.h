@@ -47,6 +47,9 @@ void scene_init(Scene *s);
  */
 float scene_sdf(const Scene *s, vec3 p, int *id);
 
+/* То же самое, но для любого массива фигур (используется ядром рендера) */
+float objects_sdf(const SdfObject *objs, int count, vec3 p, int *id);
+
 /* Материал поверхности по её id (0 — пол) */
 const Material *scene_material(const Scene *s, int id);
 
