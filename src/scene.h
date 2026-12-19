@@ -7,15 +7,35 @@
 
 /*
  * Фигура сцены, заданная функцией расстояния (SDF).
- * Пока это просто шар: центр и радиус.
+ *
+ * Каждая фигура умеет быть и шаром, и скруглённым кубом:
+ *   morph = 0 — шар радиуса radius,
+ *   morph = 1 — куб с половиной стороны half и скруглением round,
+ *   между 0 и 1 — плавная смесь (так и делается «перетекание» формы).
+ *
+ * Ровно 8 чисел float = 32 байта. Такой же порядок полей потом
+ * будет читать ассемблерный код, поэтому менять его нельзя.
  */
 typedef struct {
     float cx, cy, cz;   /* центр */
-    float radius;       /* радиус шара */
+    float radius;       /* радиус в виде шара */
+    float half;         /* половина стороны в виде куба */
+    float round;        /* скругление углов куба */
+    float morph;        /* 0 = шар, 1 = куб */
+    float pad;          /* не используется, нужно для размера 32 байта */
 } SdfObject;
+
+/* Материал: как поверхность отвечает на свет */
+typedef struct {
+    vec3  color;        /* собственный цвет */
+    float reflect;      /* 0 — матовый, 1 — идеальное зеркало */
+    float shine;        /* резкость блика: больше — блик меньше и ярче */
+} Material;
 
 typedef struct {
     SdfObject objects[MAX_OBJECTS];
+    Material  materials[MAX_OBJECTS];  /* материал фигуры i */
+    Material  floor;                   /* материал пола */
     int       count;
 } Scene;
 
@@ -26,5 +46,8 @@ void scene_init(Scene *s);
  * В *id записывается, что это за поверхность: 0 — пол, 1..count — фигуры.
  */
 float scene_sdf(const Scene *s, vec3 p, int *id);
+
+/* Материал поверхности по её id (0 — пол) */
+const Material *scene_material(const Scene *s, int id);
 
 #endif
