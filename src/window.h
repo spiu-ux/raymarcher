@@ -1,0 +1,30 @@
+#ifndef WINDOW_H
+#define WINDOW_H
+
+#include <SDL2/SDL.h>
+
+#include "framebuffer.h"
+
+/*
+ * Окно нужно только для одного: показать готовый кадровый буфер.
+ * Сами пиксели считает наша программа, SDL их не рисует.
+ * Буфер маленький (например 320x180), а окно большое —
+ * видеокарта просто растягивает готовую картинку при выводе.
+ */
+typedef struct {
+    SDL_Window   *window;
+    SDL_Renderer *renderer;
+    SDL_Texture  *texture;   /* «холст», в который копируем кадр */
+} Window;
+
+int  window_open(Window *w, const char *title, int win_w, int win_h,
+                 int fb_w, int fb_h);
+void window_close(Window *w);
+
+/* Показать кадр на экране. */
+void window_present(Window *w, const Framebuffer *fb);
+
+/* Пересоздать холст под новый размер буфера (смена разрешения). */
+int  window_resize_buffer(Window *w, int fb_w, int fb_h);
+
+#endif

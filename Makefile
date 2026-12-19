@@ -2,8 +2,8 @@
 #         make clean  -> удалить всё собранное
 
 CC      = gcc
-CFLAGS  = -std=c11 -O2 -Wall -Wextra -g
-LDLIBS  = -lm
+CFLAGS  = -std=c11 -O2 -Wall -Wextra -g $(shell sdl2-config --cflags)
+LDLIBS  = $(shell sdl2-config --libs) -lm
 
 SRC     = $(wildcard src/*.c)
 OBJ     = $(patsubst src/%.c,build/%.o,$(SRC))

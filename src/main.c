@@ -1,30 +1,50 @@
 #include <stdio.h>
+#include <math.h>
 
 #include "framebuffer.h"
+#include "window.h"
+
+#define FB_W 320
+#define FB_H 180
 
 /*
- * Первый шаг: заполняем собственный кадровый буфер градиентом
- * и сохраняем его в файл gradient.ppm.
+ * Второй шаг: показываем свой кадровый буфер в окне.
+ * Градиент «дышит» со временем, чтобы было видно, что кадр
+ * пересчитывается каждый раз заново.
  */
 int main(void)
 {
     Framebuffer fb;
-    if (fb_create(&fb, 320, 180) != 0) {
-        fprintf(stderr, "не хватило памяти под кадр\n");
+    Window win = {0};
+
+    if (fb_create(&fb, FB_W, FB_H) != 0)
         return 1;
-    }
+    if (window_open(&win, "raymarcher", 1280, 720, FB_W, FB_H) != 0)
+        return 1;
 
-    for (int y = 0; y < fb.height; y++) {
-        for (int x = 0; x < fb.width; x++) {
-            int r = x * 255 / (fb.width - 1);   /* слева направо краснеет */
-            int g = y * 255 / (fb.height - 1);  /* сверху вниз зеленеет */
-            fb_set(&fb, x, y, r, g, 128);
+    int running = 1;
+    while (running) {
+        /* 1. Обработать события: закрытие окна, клавиша Esc */
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT)
+                running = 0;
+            if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)
+                running = 0;
         }
+
+        /* 2. Посчитать кадр */
+        float t = SDL_GetTicks() / 1000.0f;
+        int   b = (int)(128 + 127 * sinf(t));
+        for (int y = 0; y < fb.height; y++)
+            for (int x = 0; x < fb.width; x++)
+                fb_set(&fb, x, y, x * 255 / (FB_W - 1), y * 255 / (FB_H - 1), b);
+
+        /* 3. Показать кадр */
+        window_present(&win, &fb);
     }
 
-    fb_save_ppm(&fb, "gradient.ppm");
-    printf("сохранено: gradient.ppm\n");
-
+    window_close(&win);
     fb_destroy(&fb);
     return 0;
 }
