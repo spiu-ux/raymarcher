@@ -48,6 +48,17 @@ int window_resize_buffer(Window *w, int fb_w, int fb_h)
 
 void window_present(Window *w, const Framebuffer *fb)
 {
+    window_draw_frame(w, fb);
+    window_show(w);
+}
+
+void window_show(Window *w)
+{
+    SDL_RenderPresent(w->renderer);
+}
+
+void window_draw_frame(Window *w, const Framebuffer *fb)
+{
     /* Кадр другого размера (например, чёткий кадр в покое) — новый холст */
     if (fb->width != w->tex_w || fb->height != w->tex_h)
         if (window_resize_buffer(w, fb->width, fb->height) != 0)
@@ -58,7 +69,6 @@ void window_present(Window *w, const Framebuffer *fb)
                       fb->width * (int)sizeof(uint32_t));
     SDL_RenderClear(w->renderer);
     SDL_RenderCopy(w->renderer, w->texture, NULL, NULL);
-    SDL_RenderPresent(w->renderer);
 }
 
 void window_close(Window *w)

@@ -26,6 +26,10 @@ void window_close(Window *w);
    если размер изменился, холст пересоздаётся автоматически. */
 void window_present(Window *w, const Framebuffer *fb);
 
+/* То же в два шага: положить кадр в окно, (нарисовать поверх панель), показать */
+void window_draw_frame(Window *w, const Framebuffer *fb);
+void window_show(Window *w);
+
 /* Перевести координаты мыши в окне в координаты пикселя буфера */
 void window_to_buffer(Window *w, const Framebuffer *fb, int wx, int wy,
                       int *fx, int *fy);

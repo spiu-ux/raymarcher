@@ -8,6 +8,7 @@
 #include "render.h"
 #include "scene.h"
 #include "selftest.h"
+#include "ui.h"
 #include "window.h"
 
 /* Разрешения кадрового буфера: их подбирает автоматика или клавиши + и - */
@@ -27,13 +28,23 @@ static void print_help(void)
            "  колёсико — приблизить / отдалить, WASD — двигать камеру\n"
            "  навести мышь на фигуру — подсветка и смена формы\n"
            "  левый клик по фигуре — отделка: матовая / глянец / зеркало\n"
-           "  1 / 2 / 3 — атмосфера: студия / закат / неон\n"
+           "  1 / 2 / 3 или кнопки в левом нижнем углу — атмосфера: студия / закат / неон\n"
            "  + / - — разрешение кадра вручную, 0 — снова подбирать автоматически\n"
            "  F — сглаживание краёв: авто / всегда / выкл\n"
            "      (авто — когда всё замерло на полсекунды, кадр пересчитывается\n"
            "       чётким: 960x540 и 4 луча на пиксель)\n"
            "  T — 1 поток / все ядра, M — ядро C / SSE\n"
            "  P — сохранить кадр, Esc — выход\n");
+}
+
+/* Показать кадр и поверх него панель выбора атмосферы */
+static void present(Window *w, const Framebuffer *fb, int active, int hover)
+{
+    int ww, wh;
+    SDL_GetWindowSize(w->window, &ww, &wh);
+    window_draw_frame(w, fb);
+    ui_draw(w->renderer, ww, wh, active, hover);
+    window_show(w);
 }
 
 /* Пересоздать кадровый буфер под разрешение SIZES[new_size] */
@@ -129,6 +140,7 @@ int main(int argc, char **argv)
     float res_timer  = 0.0f;
 
     int mouse_x = -1, mouse_y = -1;   /* позиция мыши в пикселях окна */
+    int ui_hover = -1;                /* кнопка атмосферы под мышью */
 
     /* Смена атмосферы идёт плавно: от preset_from к preset_to за ~0.8 с */
     Atmosphere preset_from = scene.atm;
@@ -158,31 +170,33 @@ int main(int argc, char **argv)
                 running = 0;
                 break;
             case SDL_KEYDOWN: {
-                SDL_Keycode key = e.key.keysym.sym;
-                if (key == SDLK_ESCAPE) running = 0;
+                /* scancode — физическая клавиша, а не буква: так горячие клавиши
+                   работают и при русской раскладке (F, а не «А») */
+                SDL_Scancode key = e.key.keysym.scancode;
+                if (key == SDL_SCANCODE_ESCAPE) running = 0;
                 /* P — сохранить кадр; если на экране чёткий кадр, сохраняем его */
-                if (key == SDLK_p)      save_screenshot(shown);
+                if (key == SDL_SCANCODE_P)      save_screenshot(shown);
                 /* T — переключить: один поток / все ядра */
-                if (key == SDLK_t)      threads = threads == 1 ? cpus : 1;
+                if (key == SDL_SCANCODE_T)      threads = threads == 1 ? cpus : 1;
                 /* M — переключить ядро: C / ассемблер SSE */
-                if (key == SDLK_m)      simd = !simd;
+                if (key == SDL_SCANCODE_M)      simd = !simd;
                 /* F — режим сглаживания: авто -> всегда -> выкл */
-                if (key == SDLK_f) {
+                if (key == SDL_SCANCODE_F) {
                     aa_mode = (aa_mode + 1) % AA_MODES;
                     changed = 1;
                 }
                 /* 1, 2, 3 — пресеты атмосферы */
-                if (key >= SDLK_1 && key < SDLK_1 + PRESET_COUNT) {
+                if (key >= SDL_SCANCODE_1 && key < SDL_SCANCODE_1 + PRESET_COUNT) {
                     preset_from = scene.atm;   /* начинаем с того, что видно сейчас */
-                    preset_to   = (int)(key - SDLK_1);
+                    preset_to   = (int)(key - SDL_SCANCODE_1);
                     preset_t    = 0.0f;
                     changed     = 1;
                 }
                 /* + и - — разрешение вручную (автоподбор выключается) */
                 int new_size = size;
-                if (key == SDLK_EQUALS || key == SDLK_PLUS || key == SDLK_KP_PLUS)
+                if (key == SDL_SCANCODE_EQUALS || key == SDL_SCANCODE_KP_PLUS)
                     new_size = size + 1;
-                if (key == SDLK_MINUS || key == SDLK_KP_MINUS)
+                if (key == SDL_SCANCODE_MINUS || key == SDL_SCANCODE_KP_MINUS)
                     new_size = size - 1;
                 if (new_size != size) {
                     auto_res = 0;
@@ -191,7 +205,7 @@ int main(int argc, char **argv)
                     changed = cam_changed = 1;
                 }
                 /* 0 — снова подбирать разрешение автоматически */
-                if (key == SDLK_0 || key == SDLK_KP_0) {
+                if (key == SDL_SCANCODE_0 || key == SDL_SCANCODE_KP_0) {
                     auto_res  = 1;
                     res_timer = 0.0f;
                 }
@@ -200,6 +214,15 @@ int main(int argc, char **argv)
             case SDL_MOUSEMOTION:
                 mouse_x = e.motion.x;
                 mouse_y = e.motion.y;
+                {
+                    int ww, wh;
+                    SDL_GetWindowSize(win.window, &ww, &wh);
+                    int h = ui_hit(ww, wh, mouse_x, mouse_y);
+                    if (h != ui_hover) {
+                        ui_hover = h;
+                        changed  = 1;   /* перерисовать подсветку кнопки */
+                    }
+                }
                 /* Вращение камеры — с зажатой правой кнопкой мыши */
                 if (e.motion.state & SDL_BUTTON_RMASK) {
                     orbit_rotate(&orbit, (float)e.motion.xrel, (float)e.motion.yrel);
@@ -207,6 +230,21 @@ int main(int argc, char **argv)
                 }
                 break;
             case SDL_MOUSEBUTTONDOWN:
+                /* Левый клик по кнопке атмосферы — сменить пресет */
+                if (e.button.button == SDL_BUTTON_LEFT) {
+                    int ww, wh;
+                    SDL_GetWindowSize(win.window, &ww, &wh);
+                    int b = ui_hit(ww, wh, e.button.x, e.button.y);
+                    if (b >= 0) {
+                        if (b != preset_to) {
+                            preset_from = scene.atm;
+                            preset_to   = b;
+                            preset_t    = 0.0f;
+                        }
+                        changed = 1;
+                        break;
+                    }
+                }
                 /* Левый клик по фигуре — сменить её отделку */
                 if (e.button.button == SDL_BUTTON_LEFT) {
                     Camera cam = orbit_camera(&orbit);
@@ -217,8 +255,10 @@ int main(int argc, char **argv)
                 }
                 break;
             case SDL_WINDOWEVENT:
-                if (e.window.event == SDL_WINDOWEVENT_LEAVE)
+                if (e.window.event == SDL_WINDOWEVENT_LEAVE) {
                     mouse_x = mouse_y = -1;
+                    ui_hover = -1;
+                }
                 break;
             case SDL_MOUSEWHEEL:
                 orbit_zoom(&orbit, (float)e.wheel.y);
@@ -251,7 +291,7 @@ int main(int argc, char **argv)
 
         /* Какая фигура под мышью — она подсвечивается и меняет форму */
         int hovered = -1;
-        if (mouse_x >= 0) {
+        if (mouse_x >= 0 && ui_hover < 0) {
             int fx, fy;
             window_to_buffer(&win, &fb, mouse_x, mouse_y, &fx, &fy);
             hovered = render_pick(&scene, &cam, fb.width, fb.height, fx, fy);
@@ -271,12 +311,12 @@ int main(int argc, char **argv)
         if (aa_mode == AA_AUTO && aa_ready) {
             /* Чёткий кадр уже на экране и ничего не меняется —
                пересчитывать незачем, даём процессору отдохнуть */
-            window_present(&win, &hq);
+            present(&win, &hq, preset_to, ui_hover);
             SDL_Delay(10);
         } else if (aa_mode == AA_AUTO && still_time >= STILL_DELAY) {
             /* Картинка замерла — один раз считаем чёткий кадр */
             render_frame(&hq, &scene, &cam, threads, simd, 1);
-            window_present(&win, &hq);
+            present(&win, &hq, preset_to, ui_hover);
             shown    = &hq;
             aa_ready = 1;
         } else if (aa_mode == AA_AUTO && cam_still >= CAM_SETTLE && changed) {
@@ -284,13 +324,13 @@ int main(int argc, char **argv)
                плавность движения камеры не нужна, поэтому сразу высокое
                разрешение, но без сглаживания — так анимация остаётся чёткой */
             render_frame(&hq, &scene, &cam, threads, simd, 0);
-            window_present(&win, &hq);
+            present(&win, &hq, preset_to, ui_hover);
             shown = &hq;
             fps_time += dt;
             fps_frames++;
         } else if (aa_mode == AA_AUTO && cam_still >= CAM_SETTLE) {
             /* Ничего не меняется, ждём STILL_DELAY — показываем последний кадр */
-            window_present(&win, shown);
+            present(&win, shown, preset_to, ui_hover);
             SDL_Delay(5);
         } else {
             /* Обычный быстрый кадр (в режиме «всегда» — со сглаживанием) */
@@ -298,7 +338,7 @@ int main(int argc, char **argv)
             render_frame(&fb, &scene, &cam, threads, simd, aa_mode == AA_ON);
             float ms = 1000.0f * (float)(SDL_GetPerformanceCounter() - t0) /
                        (float)SDL_GetPerformanceFrequency();
-            window_present(&win, &fb);
+            present(&win, &fb, preset_to, ui_hover);
             shown = &fb;
             fps_time += dt;
             fps_frames++;
