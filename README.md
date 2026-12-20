@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | ![](docs/images/studio.png) | ![](docs/images/sunset.png) | ![](docs/images/neon.png) |
 
-**Видеодемонстрация:** _ссылка на видео_
+**Видеодемонстрация:** [_ссылка на видео_](https://drive.google.com/file/d/1nr4ZJWHjYTe-rvJuIKUelrxZNGT_vd9Q/view?usp=sharing)
 
 ## Возможности
 
