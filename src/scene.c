@@ -42,12 +42,15 @@ static float smoothstep01(float x)
     return x * x * (3.0f - 2.0f * x);
 }
 
-void scene_update(Scene *s, int hovered, float dt)
+int scene_update(Scene *s, int hovered, float dt)
 {
     const float speed = 2.5f;   /* полный переход примерно за 0.4 секунды */
+    int changed = 0;
     for (int i = 0; i < s->count; i++) {
         ObjectState *st = &s->state[i];
         float target = (i == hovered) ? 1.0f : 0.0f;
+        if (st->hover != target)
+            changed = 1;        /* фигура ещё в движении */
         /* hover равномерно движется к цели */
         if (st->hover < target) st->hover = fminf(target, st->hover + speed * dt);
         if (st->hover > target) st->hover = fmaxf(target, st->hover - speed * dt);
@@ -55,6 +58,7 @@ void scene_update(Scene *s, int hovered, float dt)
         float k = smoothstep01(st->hover);
         s->objects[i].morph = mixf(st->base_morph, 1.0f - st->base_morph, k);
     }
+    return changed;
 }
 
 void scene_click(Scene *s, int object)

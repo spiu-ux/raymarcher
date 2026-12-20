@@ -10,10 +10,15 @@
 #include "selftest.h"
 #include "window.h"
 
-/* Разрешения кадрового буфера, переключаются клавишами + и - */
-static const int SIZES[][2] = { {160, 90}, {256, 144}, {320, 180}, {480, 270}, {640, 360} };
+/* Разрешения кадрового буфера: их подбирает автоматика или клавиши + и - */
+static const int SIZES[][2] = { {160, 90}, {256, 144}, {320, 180}, {480, 270},
+                                {640, 360}, {800, 450}, {960, 540} };
 #define SIZE_COUNT   (int)(sizeof SIZES / sizeof SIZES[0])
 #define SIZE_DEFAULT 2
+
+/* Разрешение чёткого кадра, который считается, когда картинка замерла */
+#define HQ_W 960
+#define HQ_H 540
 
 static void print_help(void)
 {
@@ -23,8 +28,22 @@ static void print_help(void)
            "  навести мышь на фигуру — подсветка и смена формы\n"
            "  левый клик по фигуре — отделка: матовая / глянец / зеркало\n"
            "  1 / 2 / 3 — атмосфера: студия / закат / неон\n"
-           "  + / - — разрешение кадра, T — 1 поток / все ядра, M — ядро C / SSE\n"
-           "  S — сохранить кадр, Esc — выход\n");
+           "  + / - — разрешение кадра вручную, 0 — снова подбирать автоматически\n"
+           "  F — сглаживание краёв: авто / всегда / выкл\n"
+           "      (авто — когда всё замерло на полсекунды, кадр пересчитывается\n"
+           "       чётким: 960x540 и 4 луча на пиксель)\n"
+           "  T — 1 поток / все ядра, M — ядро C / SSE\n"
+           "  P — сохранить кадр, Esc — выход\n");
+}
+
+/* Пересоздать кадровый буфер под разрешение SIZES[new_size] */
+static int set_size(Framebuffer *fb, int *size, int new_size)
+{
+    if (new_size < 0 || new_size >= SIZE_COUNT || new_size == *size)
+        return 0;
+    *size = new_size;
+    fb_destroy(fb);
+    return fb_create(fb, SIZES[new_size][0], SIZES[new_size][1]);
 }
 
 /* Сохранить кадр в свободный файл screenshot_001.ppm, screenshot_002.ppm, ... */
@@ -63,6 +82,7 @@ int main(int argc, char **argv)
     }
 
     Framebuffer fb;
+    Framebuffer hq;          /* чёткий кадр для режима «авто» */
     Window win = {0};
     Scene  scene;
     Orbit  orbit;
@@ -70,7 +90,8 @@ int main(int argc, char **argv)
 
     scene_init(&scene);
     orbit_init(&orbit);
-    if (fb_create(&fb, SIZES[size][0], SIZES[size][1]) != 0)
+    if (fb_create(&fb, SIZES[size][0], SIZES[size][1]) != 0 ||
+        fb_create(&hq, HQ_W, HQ_H) != 0)
         return 1;
     if (window_open(&win, "raymarcher", 1280, 720, fb.width, fb.height) != 0)
         return 1;
@@ -79,6 +100,33 @@ int main(int argc, char **argv)
     int cpus    = render_cpu_count();
     int threads = cpus;   /* по умолчанию — все ядра */
     int simd    = 1;      /* по умолчанию — ассемблерное ядро */
+    /*
+     * Режим сглаживания. АВТО: пока что-то движется, кадр считается быстро,
+     * в низком разрешении и без сглаживания; когда всё замерло на STILL_DELAY
+     * секунд, один раз считаем чёткий кадр — в разрешении HQ_W x HQ_H и с
+     * 4 лучами на пиксель — и показываем его, пока ничего не изменится.
+     * Так делают 3D-редакторы, например Blender.
+     */
+    enum { AA_AUTO, AA_ON, AA_OFF, AA_MODES };
+    static const char *AA_NAMES[AA_MODES] = { "авто", "всегда", "выкл" };
+    const float STILL_DELAY = 0.5f;
+    int   aa_mode    = AA_AUTO;
+    float still_time = 0.0f;   /* сколько секунд ничего не менялось */
+    float cam_still  = 1.0f;   /* сколько секунд не двигалась камера */
+    const float CAM_SETTLE = 0.15f;  /* камера считается остановившейся */
+    Framebuffer *shown = &fb;  /* какой кадр сейчас на экране */
+    int   aa_ready   = 0;      /* чёткий кадр уже посчитан и показан */
+
+    /*
+     * Адаптивное разрешение: замеряем, сколько миллисекунд считается быстрый
+     * кадр, и раз в полсекунды подбираем самое большое разрешение, при котором
+     * кадр укладывается в TARGET_MS (около 30 FPS). Быстрый процессор получит
+     * чёткую картинку и в движении, медленный — плавное движение.
+     */
+    const float TARGET_MS = 30.0f;
+    int   auto_res   = 1;      /* 0 — пользователь выбрал разрешение сам */
+    float frame_ms   = 0.0f;   /* сглаженное время быстрого кадра */
+    float res_timer  = 0.0f;
 
     int mouse_x = -1, mouse_y = -1;   /* позиция мыши в пикселях окна */
 
@@ -98,6 +146,11 @@ int main(int argc, char **argv)
         float dt = (float)(now - last) / (float)SDL_GetPerformanceFrequency();
         last = now;
 
+        static int first_frame = 1;   /* первый кадр нужно посчитать в любом случае */
+        int changed     = first_frame; /* изменилось ли что-то, что видно на картинке */
+        first_frame = 0;
+        int cam_changed = 0;   /* сдвинулась ли камера (это отдельный случай) */
+
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
@@ -107,29 +160,40 @@ int main(int argc, char **argv)
             case SDL_KEYDOWN: {
                 SDL_Keycode key = e.key.keysym.sym;
                 if (key == SDLK_ESCAPE) running = 0;
-                if (key == SDLK_s)      save_screenshot(&fb);
+                /* P — сохранить кадр; если на экране чёткий кадр, сохраняем его */
+                if (key == SDLK_p)      save_screenshot(shown);
                 /* T — переключить: один поток / все ядра */
                 if (key == SDLK_t)      threads = threads == 1 ? cpus : 1;
                 /* M — переключить ядро: C / ассемблер SSE */
                 if (key == SDLK_m)      simd = !simd;
+                /* F — режим сглаживания: авто -> всегда -> выкл */
+                if (key == SDLK_f) {
+                    aa_mode = (aa_mode + 1) % AA_MODES;
+                    changed = 1;
+                }
                 /* 1, 2, 3 — пресеты атмосферы */
                 if (key >= SDLK_1 && key < SDLK_1 + PRESET_COUNT) {
                     preset_from = scene.atm;   /* начинаем с того, что видно сейчас */
                     preset_to   = (int)(key - SDLK_1);
                     preset_t    = 0.0f;
+                    changed     = 1;
                 }
-                /* + и - — разрешение кадра */
+                /* + и - — разрешение вручную (автоподбор выключается) */
                 int new_size = size;
                 if (key == SDLK_EQUALS || key == SDLK_PLUS || key == SDLK_KP_PLUS)
-                    new_size = size + 1 < SIZE_COUNT ? size + 1 : size;
+                    new_size = size + 1;
                 if (key == SDLK_MINUS || key == SDLK_KP_MINUS)
-                    new_size = size > 0 ? size - 1 : size;
+                    new_size = size - 1;
                 if (new_size != size) {
-                    size = new_size;
-                    fb_destroy(&fb);
-                    if (fb_create(&fb, SIZES[size][0], SIZES[size][1]) != 0 ||
-                        window_resize_buffer(&win, fb.width, fb.height) != 0)
+                    auto_res = 0;
+                    if (set_size(&fb, &size, new_size) != 0)
                         running = 0;
+                    changed = cam_changed = 1;
+                }
+                /* 0 — снова подбирать разрешение автоматически */
+                if (key == SDLK_0 || key == SDLK_KP_0) {
+                    auto_res  = 1;
+                    res_timer = 0.0f;
                 }
                 break;
             }
@@ -137,8 +201,10 @@ int main(int argc, char **argv)
                 mouse_x = e.motion.x;
                 mouse_y = e.motion.y;
                 /* Вращение камеры — с зажатой правой кнопкой мыши */
-                if (e.motion.state & SDL_BUTTON_RMASK)
+                if (e.motion.state & SDL_BUTTON_RMASK) {
                     orbit_rotate(&orbit, (float)e.motion.xrel, (float)e.motion.yrel);
+                    changed = cam_changed = 1;
+                }
                 break;
             case SDL_MOUSEBUTTONDOWN:
                 /* Левый клик по фигуре — сменить её отделку */
@@ -147,6 +213,7 @@ int main(int argc, char **argv)
                     int fx, fy;
                     window_to_buffer(&win, &fb, e.button.x, e.button.y, &fx, &fy);
                     scene_click(&scene, render_pick(&scene, &cam, fb.width, fb.height, fx, fy));
+                    changed = 1;
                 }
                 break;
             case SDL_WINDOWEVENT:
@@ -155,6 +222,7 @@ int main(int argc, char **argv)
                 break;
             case SDL_MOUSEWHEEL:
                 orbit_zoom(&orbit, (float)e.wheel.y);
+                changed = cam_changed = 1;
                 break;
             }
         }
@@ -164,15 +232,19 @@ int main(int argc, char **argv)
         /* WASD — перемещение точки, вокруг которой летает камера */
         const Uint8 *keys = SDL_GetKeyboardState(NULL);
         float speed = 2.5f * dt;
-        orbit_move(&orbit,
-                   speed * (keys[SDL_SCANCODE_W] - keys[SDL_SCANCODE_S]),
-                   speed * (keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A]));
+        int move_f = keys[SDL_SCANCODE_W] - keys[SDL_SCANCODE_S];
+        int move_r = keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A];
+        if (move_f || move_r) {
+            orbit_move(&orbit, speed * move_f, speed * move_r);
+            changed = cam_changed = 1;
+        }
 
         /* Плавный переход атмосферы */
         if (preset_t < 1.0f) {
             preset_t = fminf(1.0f, preset_t + dt * 1.25f);
             float k = preset_t * preset_t * (3.0f - 2.0f * preset_t);
             scene.atm = atmosphere_mix(&preset_from, &PRESETS[preset_to], k);
+            changed = 1;
         }
 
         Camera cam = orbit_camera(&orbit);
@@ -184,27 +256,110 @@ int main(int argc, char **argv)
             window_to_buffer(&win, &fb, mouse_x, mouse_y, &fx, &fy);
             hovered = render_pick(&scene, &cam, fb.width, fb.height, fx, fy);
         }
-        scene_update(&scene, hovered, dt);
+        if (scene_update(&scene, hovered, dt))
+            changed = 1;
 
-        render_frame(&fb, &scene, &cam, threads, simd);
-        window_present(&win, &fb);
+        /* Сколько времени картинка стоит на месте */
+        if (changed) {
+            still_time = 0.0f;
+            aa_ready   = 0;
+        } else {
+            still_time += dt;
+        }
+        cam_still = cam_changed ? 0.0f : cam_still + dt;
+
+        if (aa_mode == AA_AUTO && aa_ready) {
+            /* Чёткий кадр уже на экране и ничего не меняется —
+               пересчитывать незачем, даём процессору отдохнуть */
+            window_present(&win, &hq);
+            SDL_Delay(10);
+        } else if (aa_mode == AA_AUTO && still_time >= STILL_DELAY) {
+            /* Картинка замерла — один раз считаем чёткий кадр */
+            render_frame(&hq, &scene, &cam, threads, simd, 1);
+            window_present(&win, &hq);
+            shown    = &hq;
+            aa_ready = 1;
+        } else if (aa_mode == AA_AUTO && cam_still >= CAM_SETTLE && changed) {
+            /* Камера стоит, меняется только сцена (наведение, клик, пресет):
+               плавность движения камеры не нужна, поэтому сразу высокое
+               разрешение, но без сглаживания — так анимация остаётся чёткой */
+            render_frame(&hq, &scene, &cam, threads, simd, 0);
+            window_present(&win, &hq);
+            shown = &hq;
+            fps_time += dt;
+            fps_frames++;
+        } else if (aa_mode == AA_AUTO && cam_still >= CAM_SETTLE) {
+            /* Ничего не меняется, ждём STILL_DELAY — показываем последний кадр */
+            window_present(&win, shown);
+            SDL_Delay(5);
+        } else {
+            /* Обычный быстрый кадр (в режиме «всегда» — со сглаживанием) */
+            Uint64 t0 = SDL_GetPerformanceCounter();
+            render_frame(&fb, &scene, &cam, threads, simd, aa_mode == AA_ON);
+            float ms = 1000.0f * (float)(SDL_GetPerformanceCounter() - t0) /
+                       (float)SDL_GetPerformanceFrequency();
+            window_present(&win, &fb);
+            shown = &fb;
+            fps_time += dt;
+            fps_frames++;
+
+            /* Сглаженное время кадра: не реагируем на одиночные выбросы */
+            frame_ms = frame_ms == 0.0f ? ms : frame_ms * 0.8f + ms * 0.2f;
+            res_timer += dt;
+
+            if (auto_res && res_timer >= 0.3f) {
+                res_timer = 0.0f;
+                /* Время кадра растёт пропорционально числу пикселей. Ищем самое
+                   большое разрешение, при котором оценка укладывается в TARGET_MS */
+                float px_now = (float)(SIZES[size][0] * SIZES[size][1]);
+                int best = 0;
+                for (int i = 0; i < SIZE_COUNT; i++) {
+                    float est = frame_ms * (float)(SIZES[i][0] * SIZES[i][1]) / px_now;
+                    if (est < TARGET_MS)
+                        best = i;
+                }
+                /* Вниз идём сразу, вверх — не больше чем на 2 ступени за раз,
+                   чтобы оценка не «перелетела» из-за неточного замера */
+                if (best > size + 2)
+                    best = size + 2;
+                /* Запас: уменьшаем, только если кадр явно дольше цели,
+                   иначе разрешение «дёргалось» бы туда-обратно на границе */
+                if (best < size && frame_ms < TARGET_MS * 1.3f)
+                    best = size;
+                if (best != size) {
+                    frame_ms *= (float)(SIZES[best][0] * SIZES[best][1]) / px_now;
+                    if (set_size(&fb, &size, best) != 0)
+                        running = 0;
+                }
+            }
+        }
 
         /* Раз в полсекунды пишем FPS и режим в заголовок окна */
-        fps_time += dt;
-        fps_frames++;
-        if (fps_time >= 0.5f) {
-            char title[160];
+        static float title_time = 0.0f;
+        title_time += dt;
+        if (title_time >= 0.5f) {
+            char title[320];   /* русские буквы занимают по 2 байта */
+            char aa_text[48];
+            if (aa_mode == AA_AUTO)
+                snprintf(aa_text, sizeof aa_text, "авто%s", aa_ready ? " (готово)" : "");
+            else
+                snprintf(aa_text, sizeof aa_text, "%s", AA_NAMES[aa_mode]);
+            float fps = fps_time > 0.0f ? fps_frames / fps_time : 0.0f;
             snprintf(title, sizeof title,
-                     "raymarcher | %.1f FPS | %dx%d | потоков: %d | ядро: %s | %s",
-                     fps_frames / fps_time, fb.width, fb.height, threads,
-                     simd ? "SSE" : "C", PRESET_NAMES[preset_to]);
+                     "raymarcher | %.1f FPS | %dx%d%s | потоков: %d | ядро: %s | сглаживание: %s | %s",
+                     fps, fb.width, fb.height, auto_res ? " (авто)" : "", threads,
+                     simd ? "SSE" : "C", aa_text, PRESET_NAMES[preset_to]);
             SDL_SetWindowTitle(win.window, title);
-            fps_time = 0.0f;
-            fps_frames = 0;
+            title_time = 0.0f;
+            if (fps_frames > 0) {
+                fps_time = 0.0f;
+                fps_frames = 0;
+            }
         }
     }
 
     window_close(&win);
     fb_destroy(&fb);
+    fb_destroy(&hq);
     return 0;
 }

@@ -15,13 +15,15 @@ typedef struct {
     SDL_Window   *window;
     SDL_Renderer *renderer;
     SDL_Texture  *texture;   /* «холст», в который копируем кадр */
+    int           tex_w, tex_h;   /* размер холста */
 } Window;
 
 int  window_open(Window *w, const char *title, int win_w, int win_h,
                  int fb_w, int fb_h);
 void window_close(Window *w);
 
-/* Показать кадр на экране. */
+/* Показать кадр на экране. Кадры могут быть разного размера:
+   если размер изменился, холст пересоздаётся автоматически. */
 void window_present(Window *w, const Framebuffer *fb);
 
 /* Перевести координаты мыши в окне в координаты пикселя буфера */

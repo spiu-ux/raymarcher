@@ -10,10 +10,11 @@
 /*
  * Посчитать весь кадр лучами и записать его в буфер.
  * threads — сколько потоков процессора использовать (1 = без потоков);
- * simd    — 0: ядро на C, 1: ядро на ассемблере SSE.
+ * simd    — 0: ядро на C, 1: ядро на ассемблере SSE;
+ * aa      — 1: сглаживание краёв (4 луча на пиксель, в 4 раза медленнее).
  */
 void render_frame(Framebuffer *fb, const Scene *scene, const Camera *cam,
-                  int threads, int simd);
+                  int threads, int simd, int aa);
 
 /*
  * Какая фигура видна в пикселе (x, y) кадра размером fb_w x fb_h.

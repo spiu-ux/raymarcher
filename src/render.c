@@ -265,18 +265,54 @@ typedef struct {
     const Kernel *kernel;
     vec3 pos, forward, right, up;
     float fov;
+    int aa;                 /* 1 — сглаживание: 4 луча на пиксель */
     int tiles_x, tiles_total;
     atomic_int next_tile;   /* номер следующего свободного тайла */
 } FrameJob;
 
-static vec3 pixel_dir(const FrameJob *job, int x, int y)
+/*
+ * Направление луча через точку (px, py) кадра. Координаты дробные:
+ * центр пикселя (x, y) — это (x + 0.5, y + 0.5).
+ */
+static vec3 point_dir(const FrameJob *job, float px, float py)
 {
-    /* Координаты пикселя на «экране» перед камерой, центр = (0, 0) */
+    /* Координаты точки на «экране» перед камерой, центр = (0, 0) */
     const Framebuffer *fb = job->fb;
-    float u = (x + 0.5f - fb->width * 0.5f) / fb->height;
-    float v = (fb->height * 0.5f - y - 0.5f) / fb->height;
+    float u = (px - fb->width * 0.5f) / fb->height;
+    float v = (fb->height * 0.5f - py) / fb->height;
     return v_norm(v_add(v_add(v_scale(job->right, u), v_scale(job->up, v)),
                         v_scale(job->forward, job->fov)));
+}
+
+/* Луч через центр пикселя */
+static vec3 pixel_dir(const FrameJob *job, int x, int y)
+{
+    return point_dir(job, x + 0.5f, y + 0.5f);
+}
+
+/*
+ * Смещения 4 лучей внутри пикселя для сглаживания (в долях пикселя от центра).
+ * Это «повёрнутая решётка» (rotated grid): точки не стоят квадратом, поэтому
+ * и горизонтальные, и вертикальные края получают по 4 разных положения.
+ */
+static const float AA_OFFSET[4][2] = {
+    { -0.125f, -0.375f }, { 0.375f, -0.125f }, { 0.125f, 0.375f }, { -0.375f, 0.125f }
+};
+
+/* Сглаженный пиксель: 4 луча = ровно один пакет, цвет — их среднее */
+static void render_pixel_aa(FrameJob *job, int x, int y)
+{
+    RayPacket rays;
+    const int live[4] = { 1, 1, 1, 1 };
+    vec3 color[4];
+    for (int i = 0; i < 4; i++)
+        packet_set(&rays, i, job->pos,
+                   point_dir(job, x + 0.5f + AA_OFFSET[i][0], y + 0.5f + AA_OFFSET[i][1]));
+
+    trace4(job->kernel, job->scene, &rays, live, 1, color);
+
+    vec3 sum = v_add(v_add(color[0], color[1]), v_add(color[2], color[3]));
+    put_pixel(job->fb, &job->scene->atm, x, y, v_scale(sum, 0.25f));
 }
 
 static void render_tile(FrameJob *job, int tile)
@@ -286,6 +322,13 @@ static void render_tile(FrameJob *job, int tile)
     int y0 = (tile / job->tiles_x) * TILE;
     int x1 = x0 + TILE < fb->width  ? x0 + TILE : fb->width;
     int y1 = y0 + TILE < fb->height ? y0 + TILE : fb->height;
+
+    if (job->aa) {
+        for (int y = y0; y < y1; y++)
+            for (int x = x0; x < x1; x++)
+                render_pixel_aa(job, x, y);
+        return;
+    }
 
     for (int y = y0; y < y1; y++) {
         for (int x = x0; x < x1; x += 4) {
@@ -329,9 +372,10 @@ static void *worker(void *arg)
 }
 
 void render_frame(Framebuffer *fb, const Scene *scene, const Camera *cam,
-                  int threads, int simd)
+                  int threads, int simd, int aa)
 {
     FrameJob job;
+    job.aa     = aa;
     job.fb     = fb;
     job.scene  = scene;
     job.kernel = simd ? &KERNEL_SSE : &KERNEL_C;

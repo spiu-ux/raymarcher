@@ -69,11 +69,11 @@ int run_bench(int width, int height, int frames)
     double base_ms = 0.0;
     for (int m = 0; m < mode_count; m++) {
         /* Один кадр «на разогрев»: прогреть кэш и запустить ядра процессора */
-        render_frame(&fb, &scene, &cam, modes[m].threads, modes[m].simd);
+        render_frame(&fb, &scene, &cam, modes[m].threads, modes[m].simd, 0);
 
         double start = now_sec();
         for (int i = 0; i < frames; i++)
-            render_frame(&fb, &scene, &cam, modes[m].threads, modes[m].simd);
+            render_frame(&fb, &scene, &cam, modes[m].threads, modes[m].simd, 0);
         double ms = (now_sec() - start) * 1000.0 / frames;
 
         if (m == 0)

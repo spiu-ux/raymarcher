@@ -58,8 +58,9 @@ void scene_init(Scene *s);
  * Анимация за время dt секунд. hovered — номер фигуры под мышью
  * (-1 — ни одной). Фигура под мышью подсвечивается и перетекает
  * в другую форму: шар -> куб, куб -> шар.
+ * Возвращает 1, если что-то на сцене за этот шаг изменилось.
  */
-void scene_update(Scene *s, int hovered, float dt);
+int  scene_update(Scene *s, int hovered, float dt);
 
 /* Клик по фигуре: переключить отделку матовая -> глянец -> зеркало */
 void scene_click(Scene *s, int object);

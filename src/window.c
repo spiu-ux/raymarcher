@@ -7,6 +7,8 @@ static int create_texture(Window *w, int fb_w, int fb_h)
     /* STREAMING — значит будем обновлять пиксели каждый кадр */
     w->texture = SDL_CreateTexture(w->renderer, SDL_PIXELFORMAT_ARGB8888,
                                    SDL_TEXTUREACCESS_STREAMING, fb_w, fb_h);
+    w->tex_w = fb_w;
+    w->tex_h = fb_h;
     return w->texture ? 0 : -1;
 }
 
@@ -32,8 +34,9 @@ int window_open(Window *w, const char *title, int win_w, int win_h,
         return -1;
     }
 
-    /* Растягивать маленький кадр «квадратиками», без размытия */
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
+    /* Растягивать маленький кадр плавно (линейная интерполяция),
+       чтобы на большом окне не были видны квадратики пикселей */
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
     return create_texture(w, fb_w, fb_h);
 }
 
@@ -45,6 +48,11 @@ int window_resize_buffer(Window *w, int fb_w, int fb_h)
 
 void window_present(Window *w, const Framebuffer *fb)
 {
+    /* Кадр другого размера (например, чёткий кадр в покое) — новый холст */
+    if (fb->width != w->tex_w || fb->height != w->tex_h)
+        if (window_resize_buffer(w, fb->width, fb->height) != 0)
+            return;
+
     /* Копируем наш массив пикселей в холст и растягиваем на всё окно */
     SDL_UpdateTexture(w->texture, NULL, fb->pixels,
                       fb->width * (int)sizeof(uint32_t));
