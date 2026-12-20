@@ -24,10 +24,10 @@ static const int SIZES[][2] = { {160, 90}, {256, 144}, {320, 180}, {480, 270},
 static void print_help(void)
 {
     printf("Управление:\n"
-           "  правая кнопка мыши + движение — вращать камеру\n"
+           "  вращать камеру: стрелки, или зажать левую/правую кнопку мыши и вести\n"
            "  колёсико — приблизить / отдалить, WASD — двигать камеру\n"
            "  навести мышь на фигуру — подсветка и смена формы\n"
-           "  левый клик по фигуре — отделка: матовая / глянец / зеркало\n"
+           "  короткий левый клик по фигуре — отделка: матовая / глянец / зеркало\n"
            "  1 / 2 / 3 или кнопки в левом нижнем углу — атмосфера: студия / закат / неон\n"
            "  + / - — разрешение кадра вручную, 0 — снова подбирать автоматически\n"
            "  F — сглаживание краёв: авто / всегда / выкл\n"
@@ -142,6 +142,12 @@ int main(int argc, char **argv)
     int mouse_x = -1, mouse_y = -1;   /* позиция мыши в пикселях окна */
     int ui_hover = -1;                /* кнопка атмосферы под мышью */
 
+    /* Левая кнопка: короткий клик — действие с фигурой, перетаскивание —
+       вращение камеры (удобно на тачпаде, где правую кнопку не зажать) */
+    int left_down = 0;     /* левая кнопка зажата над сценой */
+    int left_drag = 0;     /* мышь сдвинулась — это уже перетаскивание */
+    int drag_dx = 0, drag_dy = 0;   /* сколько мышь прошла с нажатия */
+
     /* Смена атмосферы идёт плавно: от preset_from к preset_to за ~0.8 с */
     Atmosphere preset_from = scene.atm;
     int   preset_to   = PRESET_STUDIO;
@@ -223,8 +229,16 @@ int main(int argc, char **argv)
                         changed  = 1;   /* перерисовать подсветку кнопки */
                     }
                 }
-                /* Вращение камеры — с зажатой правой кнопкой мыши */
-                if (e.motion.state & SDL_BUTTON_RMASK) {
+                /* Левая кнопка зажата: после сдвига больше чем на 4 пикселя
+                   считаем это перетаскиванием, а не кликом */
+                if (left_down && !left_drag) {
+                    drag_dx += e.motion.xrel;
+                    drag_dy += e.motion.yrel;
+                    if (abs(drag_dx) + abs(drag_dy) > 4)
+                        left_drag = 1;
+                }
+                /* Вращение камеры — правой кнопкой или перетаскиванием левой */
+                if ((e.motion.state & SDL_BUTTON_RMASK) || left_drag) {
                     orbit_rotate(&orbit, (float)e.motion.xrel, (float)e.motion.yrel);
                     changed = cam_changed = 1;
                 }
@@ -245,13 +259,24 @@ int main(int argc, char **argv)
                         break;
                     }
                 }
-                /* Левый клик по фигуре — сменить её отделку */
+                /* Над сценой: ждём, клик это или перетаскивание */
                 if (e.button.button == SDL_BUTTON_LEFT) {
-                    Camera cam = orbit_camera(&orbit);
-                    int fx, fy;
-                    window_to_buffer(&win, &fb, e.button.x, e.button.y, &fx, &fy);
-                    scene_click(&scene, render_pick(&scene, &cam, fb.width, fb.height, fx, fy));
-                    changed = 1;
+                    left_down = 1;
+                    left_drag = 0;
+                    drag_dx = drag_dy = 0;
+                }
+                break;
+            case SDL_MOUSEBUTTONUP:
+                if (e.button.button == SDL_BUTTON_LEFT && left_down) {
+                    /* Мышь не двигалась — это клик: сменить отделку фигуры */
+                    if (!left_drag) {
+                        Camera cam = orbit_camera(&orbit);
+                        int fx, fy;
+                        window_to_buffer(&win, &fb, e.button.x, e.button.y, &fx, &fy);
+                        scene_click(&scene, render_pick(&scene, &cam, fb.width, fb.height, fx, fy));
+                        changed = 1;
+                    }
+                    left_down = left_drag = 0;
                 }
                 break;
             case SDL_WINDOWEVENT:
@@ -272,6 +297,15 @@ int main(int argc, char **argv)
         /* WASD — перемещение точки, вокруг которой летает камера */
         const Uint8 *keys = SDL_GetKeyboardState(NULL);
         float speed = 2.5f * dt;
+        /* Стрелки — вращение камеры: влево/вправо облёт, вверх/вниз наклон */
+        int turn_x = keys[SDL_SCANCODE_RIGHT] - keys[SDL_SCANCODE_LEFT];
+        int turn_y = keys[SDL_SCANCODE_UP] - keys[SDL_SCANCODE_DOWN];
+        if (turn_x || turn_y) {
+            /* orbit_rotate принимает сдвиг мыши в пикселях: 300 «пикселей»
+               в секунду — примерно 85 градусов в секунду */
+            orbit_rotate(&orbit, -300.0f * dt * turn_x, 300.0f * dt * turn_y);
+            changed = cam_changed = 1;
+        }
         int move_f = keys[SDL_SCANCODE_W] - keys[SDL_SCANCODE_S];
         int move_r = keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A];
         if (move_f || move_r) {
