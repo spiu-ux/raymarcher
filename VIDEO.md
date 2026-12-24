@@ -1,10 +1,10 @@
 # Видеодемонстрация
 
-Ссылка на видео: (https://drive.google.com/file/d/1nr4ZJWHjYTe-rvJuIKUelrxZNGT_vd9Q/view?usp=sharing)
+Ссылка: https://drive.google.com/file/d/1nr4ZJWHjYTe-rvJuIKUelrxZNGT_vd9Q/view?usp=sharing
 
 Видео открывается по ссылке без запроса доступа.
 
-Что показано в видео:
+На видео:
 
 1. Сборка проекта и проверка ядра (`./raymarcher --test`).
 2. Управление камерой и автоматическое уточнение кадра в покое.
